@@ -24,7 +24,8 @@ val Amber = Color(0xFFE0730C)
 val Mallige = FontFamily(ComposeFont(R.font.mallige))
 
 private val LightColors = lightColorScheme(
-    primary = Amber, onPrimary = Color.White,
+    // Amber itself is only 3:1 on white; this darker shade is readable as text and behind white.
+    primary = Color(0xFFA84B00), onPrimary = Color.White,
     primaryContainer = Color(0xFFFFE8D4), onPrimaryContainer = Color(0xFF4A2200),
     secondary = Color(0xFF6B6A66), onSecondary = Color.White,
     secondaryContainer = Color(0xFFF0EEEA), onSecondaryContainer = Color(0xFF1C1B19),

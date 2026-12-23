@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -32,6 +31,10 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarHost
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -48,6 +51,9 @@ fun SettingsScreen(vm: AppViewModel, onBack: () -> Unit) {
     val theme by vm.theme.collectAsStateWithLifecycle()
     val fingerDrawing by vm.fingerDrawing.collectAsStateWithLifecycle()
     BackHandler(onBack = onBack)
+    val snackbar = remember { SnackbarHostState() }
+    MessageHost(vm, snackbar)
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         TopBar(title = "Settings", onBack = onBack)
         Column(
@@ -56,7 +62,7 @@ fun SettingsScreen(vm: AppViewModel, onBack: () -> Unit) {
             SectionLabel("Theme")
             ThemeMode.entries.forEach { mode ->
                 Row(
-                    Modifier.fillMaxWidth().height(52.dp)
+                    Modifier.fillMaxWidth().heightIn(min = 52.dp)
                         .selectable(selected = theme == mode, role = Role.RadioButton) { vm.setTheme(mode) }
                         .padding(horizontal = 20.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -90,7 +96,7 @@ fun SettingsScreen(vm: AppViewModel, onBack: () -> Unit) {
                 }
             }
             Row(
-                Modifier.fillMaxWidth().height(64.dp)
+                Modifier.fillMaxWidth().heightIn(min = 64.dp)
                     .toggleable(value = fingerDrawing, role = Role.Switch) { vm.setFingerDrawing(it) }
                     .padding(horizontal = 20.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -132,6 +138,8 @@ fun SettingsScreen(vm: AppViewModel, onBack: () -> Unit) {
                 }
             }
         }
+    }
+    SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
     }
 }
 

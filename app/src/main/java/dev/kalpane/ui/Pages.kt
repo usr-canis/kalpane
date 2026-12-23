@@ -44,6 +44,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.foundation.layout.Row
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -72,7 +74,7 @@ fun PagesScreen(vm: AppViewModel, notebook: String, onOpen: (PageRef) -> Unit, o
     val snackbar = remember { SnackbarHostState() }
     var dialog by remember { mutableStateOf<Pair<String, PageRef>?>(null) }
     var version by remember { mutableStateOf<Pair<PageRef, dev.kalpane.sync.GitHubSync.Commit>?>(null) }
-    version?.let { (ref, c) -> VersionDialog(vm, ref, c, onRestore = { vm.save(ref, it) }) { version = null } }
+    version?.let { (ref, c) -> VersionDialog(vm, ref, c, onRestore = { vm.restoreVersion(ref, it) }) { version = null } }
     LaunchedEffect(notebook) { vm.openNotebook(notebook) }
     MessageHost(vm, snackbar)
     BackHandler(onBack = onBack)
@@ -111,7 +113,16 @@ fun PagesScreen(vm: AppViewModel, notebook: String, onOpen: (PageRef) -> Unit, o
             ) { Icon(Icons.Filled.Add, contentDescription = "New page") }
         },
     ) { padding ->
-        if (pages != null) {
+        if (pages != null && pages.isEmpty()) {
+            Column(
+                Modifier.fillMaxSize().padding(padding).padding(horizontal = 32.dp),
+                verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text("No pages yet", style = MaterialTheme.typography.titleMedium)
+                Text("Tap + to add one, blank or from a template.", style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp))
+            }
+        } else if (pages != null) {
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(140.dp),
                 contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 120.dp),
@@ -188,13 +199,13 @@ private fun PageCard(
                 DropdownMenuItem(text = { Text("Delete") }, onClick = { menu = false; onAction("delete") })
             }
         }
-        Text(
-            page.ref.name,
-            style = MaterialTheme.typography.labelLarge,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 8.dp, start = 2.dp),
-        )
-        Text(formatDate(page.modified), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, modifier = Modifier.padding(start = 2.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(start = 2.dp)) {
+                Text(page.ref.name, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(formatDate(page.modified), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+            }
+            ActionsButton("Actions for ${page.ref.name}") { menu = true }
+        }
     }
 }
 
@@ -211,7 +222,7 @@ fun PageThumbnail(page: PageInfo, modifier: Modifier = Modifier, onLongClick: ((
             .semantics { contentDescription = "${page.ref.notebook}, ${page.ref.name}" }
             .background(paper)
             .border(1.dp, colors.outlineVariant, RoundedCornerShape(10.dp))
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+            .combinedClickable(onClick = onClick, onLongClickLabel = if (onLongClick != null) "Page actions" else null, onLongClick = onLongClick),
     ) {
         val k = maxWidth / PAGE_WIDTH.dp // thumbnail dp per page unit
         if (page.preview.isNotEmpty()) {

@@ -38,6 +38,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -58,7 +61,7 @@ import java.time.OffsetDateTime
 /** Git status colours: modified amber, added green, deleted red. */
 @Composable
 fun statusColor(c: Char) = when (c) {
-    'A' -> Color(0xFF2E7D32)
+    'A' -> if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFFA5D6A7) else Color(0xFF2E7D32)
     'D' -> MaterialTheme.colorScheme.error
     else -> MaterialTheme.colorScheme.primary
 }
@@ -94,7 +97,7 @@ fun GitBar(vm: AppViewModel, onBranches: () -> Unit, onPush: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Column {
         Row(
-            Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp).height(48.dp),
+            Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp).heightIn(min = 48.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
@@ -131,7 +134,8 @@ fun GitBar(vm: AppViewModel, onBranches: () -> Unit, onPush: () -> Unit) {
 @Composable
 fun PushDialog(vm: AppViewModel, scope: AppViewModel.Scope, onDismiss: () -> Unit) {
     val sync by vm.sync.collectAsStateWithLifecycle()
-    val changes = remember(scope) { vm.changesIn(scope) }
+    val all by vm.changes.collectAsStateWithLifecycle()
+    val changes = remember(scope, all) { vm.changesIn(scope) }
     var message by remember { mutableStateOf(vm.defaultMessage(scope)) }
     var diffFor by remember { mutableStateOf<dev.kalpane.data.PageRef?>(null) }
     diffFor?.let { DiffDialog(vm, it) { diffFor = null } }
@@ -186,7 +190,8 @@ fun HistoryDialog(
 ) {
     val context = LocalContext.current
     var commits by remember { mutableStateOf<List<GitHubSync.Commit>?>(null) }
-    LaunchedEffect(scope) { commits = vm.history(scope) }
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(scope) { vm.history(scope).onSuccess { commits = it }.onFailure { error = it.message ?: "Could not load the history." } }
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = { OctIcon(R.drawable.oct_history, null) },
@@ -194,6 +199,7 @@ fun HistoryDialog(
         text = {
             val list = commits
             when {
+                error != null -> Text(error.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
                 list == null -> Box(Modifier.fillMaxWidth().height(80.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 list.isEmpty() -> Text("No commits yet.", style = MaterialTheme.typography.bodyMedium)
                 else -> LazyColumn(Modifier.heightIn(max = 360.dp)) {
@@ -226,7 +232,8 @@ fun BranchDialog(vm: AppViewModel, onDismiss: () -> Unit) {
     val changes by vm.changes.collectAsStateWithLifecycle()
     var branches by remember { mutableStateOf<List<String>?>(null) }
     var newName by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) { branches = vm.branches() }
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) { vm.branches().onSuccess { branches = it }.onFailure { error = it.message ?: "Could not load the branches." } }
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = { OctIcon(R.drawable.oct_git_branch, null) },
@@ -234,15 +241,17 @@ fun BranchDialog(vm: AppViewModel, onDismiss: () -> Unit) {
         text = {
             Column {
                 val list = branches
-                if (list == null) {
+                if (error != null) {
+                    Text(error.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                } else if (list == null) {
                     Box(Modifier.fillMaxWidth().height(80.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 } else {
                     LazyColumn(Modifier.heightIn(max = 240.dp)) {
                         items(list) { b ->
                             Row(
                                 Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                                    .clickable { vm.switchBranch(b); onDismiss() }
-                                    .padding(vertical = 2.dp),
+                                    .selectable(selected = b == sync.branch, role = Role.RadioButton) { vm.switchBranch(b); onDismiss() }
+                                    .heightIn(min = 48.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 RadioButton(selected = b == sync.branch, onClick = null, modifier = Modifier.padding(8.dp))

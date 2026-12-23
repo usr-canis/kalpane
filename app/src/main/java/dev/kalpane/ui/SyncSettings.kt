@@ -28,6 +28,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalContext
@@ -42,9 +45,11 @@ import androidx.compose.ui.text.font.FontFamily
 
 private const val TOKEN_PAGE = "https://github.com/settings/personal-access-tokens/new"
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SyncSection(vm: AppViewModel) {
     val status by vm.sync.collectAsStateWithLifecycle()
+    val busy by vm.busy.collectAsStateWithLifecycle()
     var connecting by remember { mutableStateOf(false) }
     var confirmDisconnect by remember { mutableStateOf(false) }
     SectionLabel("Remote")
@@ -92,17 +97,15 @@ fun SyncSection(vm: AppViewModel) {
                 Switch(checked = auto, onCheckedChange = null)
             }
             Spacer(Modifier.height(12.dp))
-            Row {
-                Button(onClick = vm::syncNow, enabled = !status.running) {
-                    if (status.running) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = vm::syncNow, enabled = busy == null) {
+                    if (busy != null) {
                         CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
                         Spacer(Modifier.width(8.dp))
                     }
                     Text("Pull & push")
                 }
-                Spacer(Modifier.width(8.dp))
                 OutlinedButton(onClick = { connecting = true }) { Text("Edit remote") }
-                Spacer(Modifier.width(8.dp))
                 TextButton(
                     onClick = { confirmDisconnect = true },
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),

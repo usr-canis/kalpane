@@ -33,19 +33,33 @@ class Trash(val dir: File) {
     fun trashPage(store: NoteStore, ref: PageRef, now: Long = System.currentTimeMillis()): TrashEntry {
         val entry = TrashEntry(newId(), "page", ref.notebook, ref.name, now)
         val files = File(entryDir(entry.id), "files").apply { mkdirs() }
+        // Recorded first: files without a record would be invisible in Trash if the app stopped here.
+        record(entry)
         listOf(store.textFile(ref), store.canvasFile(ref)).filter { it.exists() }.forEach { f ->
             check(f.renameTo(File(files, f.name))) { "Could not move the page to trash." }
         }
-        record(entry)
         store.deletePage(ref)
         return entry
+    }
+
+    /** Puts a copy of the page as it is now in trash, before something replaces it. */
+    fun keepCopy(store: NoteStore, ref: PageRef, now: Long = System.currentTimeMillis()) {
+        val originals = listOf(store.textFile(ref), store.canvasFile(ref)).filter { it.exists() }
+        if (originals.isEmpty()) return
+        val entry = TrashEntry(newId(), "page", ref.notebook, ref.name, now)
+        val files = File(entryDir(entry.id), "files").apply { mkdirs() }
+        originals.forEach { it.copyTo(File(files, it.name)) }
+        record(entry)
     }
 
     fun trashNotebook(store: NoteStore, name: String, now: Long = System.currentTimeMillis()): TrashEntry {
         val entry = TrashEntry(newId(), "notebook", name, name, now)
         File(entryDir(entry.id), "files").mkdirs()
-        check(File(store.root, name).renameTo(File(entryDir(entry.id), "files/$name"))) { "Could not move the notebook to trash." }
         record(entry)
+        if (!File(store.root, name).renameTo(File(entryDir(entry.id), "files/$name"))) {
+            delete(entry.id)
+            error("Could not move the notebook to trash.")
+        }
         return entry
     }
 
@@ -55,10 +69,24 @@ class Trash(val dir: File) {
         val files = File(entryDir(id), "files")
         val restored = when (entry.kind) {
             "notebook" -> store.restoreNotebook(File(files, entry.name), entry.name)
-            else -> store.restorePage(entry.notebook, entry.name, File(files, "${entry.name}.md"), File(files, "${entry.name}.canvas.json")).name
+            else -> {
+                val ref = store.restorePage(entry.notebook, entry.name, File(files, "${entry.name}.md"), File(files, "${entry.name}.canvas.json"))
+                recoverAssets(store, ref)
+                ref.name
+            }
         }
         entryDir(id).deleteRecursively()
         return restored
+    }
+
+    /** The page's notebook may be in trash too, with its images: bring back the ones this page uses. */
+    private fun recoverAssets(store: NoteStore, ref: PageRef) {
+        val missing = store.read(ref).canvas.items.filterIsInstance<Picture>().map { store.assetFile(ref.notebook, it.asset) }
+            .distinct().filterNot { it.exists() }
+        if (missing.isEmpty()) return
+        val folders = list().filter { it.kind == "notebook" && it.name == ref.notebook }
+            .map { File(entryDir(it.id), "files/${it.name}/assets") }
+        for (target in missing) folders.map { File(it, target.name) }.firstOrNull { it.exists() }?.let { writeAtomic(target, it.readBytes()) }
     }
 
     fun delete(id: String) { entryDir(id).deleteRecursively() }

@@ -92,6 +92,10 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -115,6 +119,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.kalpane.AppViewModel
 import dev.kalpane.R
@@ -124,6 +130,7 @@ import dev.kalpane.data.ListKind
 import dev.kalpane.data.MarkdownEdit
 import dev.kalpane.data.PAGE_WIDTH
 import dev.kalpane.data.PageRef
+import dev.kalpane.data.SaveResult
 import dev.kalpane.data.Picture
 import dev.kalpane.data.ShapeKind
 import dev.kalpane.data.Edit
@@ -139,7 +146,7 @@ private class Viewport { var scale = 1f; var height = 0f }
 fun PageScreen(vm: AppViewModel, ref: PageRef, tools: ToolState, onBack: () -> Unit, onRenamed: (PageRef) -> Unit, onTag: (String) -> Unit) {
     var state by remember(ref) { mutableStateOf<PageState?>(null) }
     LaunchedEffect(ref) {
-        val data = vm.load(ref)
+        val data = vm.openPage(ref)
         data.damaged?.let { vm.notify("This page's drawing could not be read. The file was kept as $it.") }
         state = PageState(data.text, data.canvas.items, data.canvas.style)
     }
@@ -186,7 +193,6 @@ private fun PageEditor(
     val vScroll = rememberScrollState()
     val hScroll = rememberScrollState()
     val focus = remember { FocusRequester() }
-    var skipSave by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     MessageHost(vm, snackbar)
     var menu by remember { mutableStateOf(false) }
@@ -194,19 +200,45 @@ private fun PageEditor(
     var version by remember { mutableStateOf<dev.kalpane.sync.GitHubSync.Commit?>(null) }
     version?.let { c -> VersionDialog(vm, ref, c, onRestore = { s.restoreFrom(it) }) { version = null } }
 
+    var showing by remember(s) { mutableStateOf(true) }
+    fun save() {
+        val sent = s.data()
+        vm.save(ref, sent) { result ->
+            when (result) {
+                // Typed on while the save was running: save again, which then keeps both versions.
+                is SaveResult.Reload -> if (!showing) Unit else if (s.data() == sent) {
+                    s.restoreFrom(result.data)
+                    vm.notify("Updated to the version from GitHub.")
+                } else save()
+                SaveResult.Gone -> if (showing) {
+                    vm.notify("“${ref.name}” was deleted on GitHub.")
+                    onBack()
+                }
+                else -> Unit
+            }
+        }
+    }
+
     // Autosave shortly after changes, and when leaving.
     LaunchedEffect(s.version) {
-        if (s.version > 0) { delay(500); vm.save(ref, s.data()) }
+        if (s.version > 0) { delay(500); save() }
     }
+    // The app may be closed any time after it leaves the screen, so do not wait for the pause above.
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { save() }
+    // Pull and push may bring a newer version of this page: show it, or keep both if it was edited.
+    val gitRuns by vm.gitRuns.collectAsStateWithLifecycle()
+    LaunchedEffect(gitRuns) { save() }
     DisposableEffect(s) {
         vm.setEditing(true)
         onDispose {
+            showing = false
             vm.setEditing(false)
-            if (!skipSave && s.version > 0) vm.save(ref, s.data())
+            vm.save(ref, s.data())
         }
     }
+    val leave = { save(); onBack() }
     BackHandler {
-        if (s.selection.isNotEmpty()) s.selection = emptySet() else onBack()
+        if (s.selection.isNotEmpty()) s.selection = emptySet() else leave()
     }
 
     val assets = s.items.filterIsInstance<Picture>().map { it.asset }.toSet()
@@ -227,11 +259,11 @@ private fun PageEditor(
     }
 
     Column(Modifier.fillMaxSize().imePadding()) {
-        TopBar(title = ref.name, onBack = { if (s.selection.isNotEmpty()) s.selection = emptySet(); onBack() }) {
+        TopBar(title = ref.name, onBack = { s.selection = emptySet(); leave() }) {
             if (sync.repo != null) {
                 val status = pageStatus(changes, ref.notebook, ref.name)
                 Box {
-                    IconButton(onClick = { vm.save(ref, s.data()); dialog = "push" }, enabled = busy == null) {
+                    IconButton(onClick = { save(); dialog = "push" }, enabled = busy == null) {
                         OctIcon(R.drawable.oct_repo_push, "Push page", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (status != null) Box(
@@ -248,14 +280,14 @@ private fun PageEditor(
                     DropdownMenuItem(text = { Text("Backlinks") }, onClick = { menu = false; dialog = "backlinks" })
                     DropdownMenuItem(text = { Text("Save as template") }, onClick = { menu = false; vm.saveAsTemplate(ref, s.data()) })
                     DropdownMenuItem(text = { Text("Export as PDF") }, onClick = {
-                        menu = false; vm.save(ref, s.data()); scope.launch { exportPage(context, vm, ref, pdf = true) }
+                        menu = false; save(); scope.launch { exportPage(context, vm, ref, pdf = true) }
                     })
                     DropdownMenuItem(text = { Text("Export as image") }, onClick = {
-                        menu = false; vm.save(ref, s.data()); scope.launch { exportPage(context, vm, ref, pdf = false) }
+                        menu = false; save(); scope.launch { exportPage(context, vm, ref, pdf = false) }
                     })
                     if (sync.repo != null) {
                         HorizontalDivider()
-                        DropdownMenuItem(text = { Text("Pull page") }, onClick = { menu = false; vm.save(ref, s.data()); vm.pull(AppViewModel.Scope.Page(ref)) })
+                        DropdownMenuItem(text = { Text("Pull page") }, onClick = { menu = false; save(); vm.pull(AppViewModel.Scope.Page(ref)) })
                         if (pageStatus(changes, ref.notebook, ref.name) != null) {
                             DropdownMenuItem(text = { Text("View changes") }, onClick = { menu = false; dialog = "diff" })
                         }
@@ -288,10 +320,10 @@ private fun PageEditor(
                 onLink = { target ->
                     scope.launch {
                         val found = vm.resolveLink(ref.notebook, target)
-                        if (found != null) { vm.save(ref, s.data()); onRenamed(found) } else { dialog = "create:$target" }
+                        if (found != null) { save(); onRenamed(found) } else { dialog = "create:$target" }
                     }
                 },
-                onTag = { tag -> vm.save(ref, s.data()); onTag(tag) },
+                onTag = { tag -> save(); onTag(tag) },
             )
             if (busy != null) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp).align(Alignment.TopCenter))
         }
@@ -301,20 +333,19 @@ private fun PageEditor(
     when (dialog) {
         "rename" -> NameDialog("Rename page", ref.name, "Rename", { dialog = null }) { name ->
             dialog = null
-            skipSave = true
-            vm.save(ref, s.data())
+            save()
             vm.renamePage(ref, name, onRenamed)
         }
         "delete" -> ConfirmDialog("Move to trash?", "“${ref.name}” moves to trash. You can restore it for 30 days.", "Move to trash", { dialog = null }) {
             dialog = null
-            skipSave = true
+            save()
             vm.deletePage(ref)
             onBack()
         }
         "push" -> PushDialog(vm, AppViewModel.Scope.Page(ref)) { dialog = null }
         "history" -> HistoryDialog(vm, AppViewModel.Scope.Page(ref), onCommit = { version = it; dialog = null }) { dialog = null }
         "diff" -> DiffDialog(vm, ref, s.data()) { dialog = null }
-        "backlinks" -> BacklinksDialog(vm, ref, onOpen = { dialog = null; vm.save(ref, s.data()); onRenamed(it) }) { dialog = null }
+        "backlinks" -> BacklinksDialog(vm, ref, onOpen = { dialog = null; save(); onRenamed(it) }) { dialog = null }
         "linkpicker" -> LinkPickerDialog(vm, ref.notebook, onPick = { target ->
             dialog = null
             s.setText(MarkdownEdit.toggleWrap(s.text.toEdit(), "[[$target", "]]").let { e -> e.copy(start = e.max + 2, end = e.max + 2) }.toValue(), merge = false)
@@ -326,19 +357,20 @@ private fun PageEditor(
         ) { s.applyStyle(it) }
         "discard" -> ConfirmDialog(
             "Discard changes?",
-            "“${ref.name}” goes back to its last pushed version. This cannot be undone.",
+            if (pageStatus(changes, ref.notebook, ref.name) == 'A') "“${ref.name}” was never pushed, so the whole page moves to trash."
+            else "“${ref.name}” goes back to its last pushed version. Your version moves to trash, where you can restore it for 30 days.",
             "Discard",
             { dialog = null },
         ) {
             dialog = null
-            skipSave = true
+            save()
             vm.discard(ref) { onBack() }
         }
         else -> dialog?.takeIf { it.startsWith("create:") }?.let { d ->
             val name = d.removePrefix("create:")
             ConfirmDialog("Create page?", "No page called “$name” yet. Create it in ${ref.notebook}?", "Create", { dialog = null }) {
                 dialog = null
-                vm.save(ref, s.data())
+                save()
                 vm.createNamedPage(ref.notebook, name.substringAfterLast('/'), onRenamed)
             }
         }
@@ -483,15 +515,22 @@ private fun ToolButton(
 }
 
 @Composable
-private fun ColorRow(colors: List<Int?>, current: Int?, ink: Color, onPick: (Int?) -> Unit) {
-    Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        colors.forEach { c ->
+private fun ColorRow(colors: List<Int?>, names: List<String>, current: Int?, ink: Color, onPick: (Int?) -> Unit) {
+    Row(Modifier.padding(horizontal = 8.dp).selectableGroup()) {
+        colors.forEachIndexed { i, c ->
             val color = itemColor(c, ink)
+            val selected = c == current
             Box(
-                Modifier.size(28.dp).clip(CircleShape).background(color)
-                    .border(if (c == current) 3.dp else 1.dp, if (c == current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, CircleShape)
-                    .clickable { onPick(c) },
-            )
+                Modifier.size(44.dp).clip(CircleShape).selectable(selected = selected, role = Role.RadioButton) { onPick(c) }
+                    .semantics { contentDescription = names[i] },
+                contentAlignment = Alignment.Center,
+            ) {
+                // The ring is separated from the colour, so it also shows around an orange swatch.
+                Box(
+                    Modifier.size(36.dp).then(if (selected) Modifier.border(2.dp, ink, CircleShape) else Modifier).padding(4.dp)
+                        .clip(CircleShape).background(color).border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+                )
+            }
         }
     }
 }
@@ -560,7 +599,7 @@ private fun ToolStrip(tools: ToolState, onImage: () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
     ) {
         ToolButton(Icons.Outlined.Draw, "Pen", tools.tool == Tool.Pen, { tools.tool = Tool.Pen }) {
-            ColorRow(PenColors, tools.penColor, ink) { tools.penColor = it }
+            ColorRow(PenColors, PenColorNames, tools.penColor, ink) { tools.penColor = it }
             WidthSlider(tools.penWidth, MIN_PEN..MAX_PEN, {
                 StrokePreview(tools.penWidth, tools.pressure.value, itemColor(tools.penColor, ink), false)
             }) { tools.penWidth = it }
@@ -578,7 +617,7 @@ private fun ToolStrip(tools: ToolState, onImage: () -> Unit) {
             }
         }
         ToolButton(Icons.Outlined.BorderColor, "Highlighter", tools.tool == Tool.Highlighter, { tools.tool = Tool.Highlighter }) {
-            ColorRow(HighlighterColors, tools.highlighterColor, ink) { c -> c?.let { tools.highlighterColor = it } }
+            ColorRow(HighlighterColors, HighlighterColorNames, tools.highlighterColor, ink) { c -> c?.let { tools.highlighterColor = it } }
             WidthSlider(tools.highlighterWidth, MIN_HIGHLIGHTER..MAX_HIGHLIGHTER, {
                 StrokePreview(tools.highlighterWidth, 0f, Color(tools.highlighterColor), true)
             }) { tools.highlighterWidth = it }
@@ -598,7 +637,7 @@ private fun ToolStrip(tools: ToolState, onImage: () -> Unit) {
                     onClick = { tools.shape = kind; tools.tool = Tool.Shape; dismiss() },
                 )
             }
-            ColorRow(PenColors, tools.penColor, ink) { tools.penColor = it }
+            ColorRow(PenColors, PenColorNames, tools.penColor, ink) { tools.penColor = it }
             WidthSlider(tools.penWidth, MIN_PEN..MAX_PEN, {
                 StrokePreview(tools.penWidth, 0f, itemColor(tools.penColor, ink), false)
             }) { tools.penWidth = it }
@@ -623,7 +662,7 @@ private fun reorder(items: List<Item>, ids: Set<String>, forward: Boolean): List
 @Composable
 private fun SelectionStrip(s: PageState, onConvert: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp),
+        Modifier.fillMaxWidth().height(52.dp).horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
     ) {

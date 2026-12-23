@@ -28,9 +28,26 @@ fun safeName(input: String, fallback: String = "Untitled"): String {
         .replace(Regex("\\s+"), " ")
         .trim()
         .trimStart('.')
-        .take(80)
+        .limit(chars = 80, bytes = 180)
         .trim()
     return cleaned.ifEmpty { fallback }
+}
+
+/**
+ * Cuts at a whole character. File names may hold 255 bytes, and a Kannada letter takes three: the
+ * byte limit leaves room for " (conflict)", ".canvas.damaged-<time>.json" and the temp file's name.
+ */
+private fun String.limit(chars: Int, bytes: Int): String {
+    var end = 0
+    var used = 0
+    while (end < length) {
+        val point = codePointAt(end)
+        used += when { point < 0x80 -> 1; point < 0x800 -> 2; point < 0x10000 -> 3; else -> 4 }
+        val next = end + Character.charCount(point)
+        if (used > bytes || next > chars) break
+        end = next
+    }
+    return substring(0, end)
 }
 
 /** Returns [base], or "base 2", "base 3", ... so that [exists] is false. */

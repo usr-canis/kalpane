@@ -29,6 +29,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -56,7 +61,8 @@ fun PageStyleControls(style: PageStyle, onChange: (PageStyle) -> Unit) {
                     Canvas(
                         Modifier.size(52.dp, 64.dp).clip(RoundedCornerShape(8.dp))
                             .border(if (selected) 2.dp else 1.dp, if (selected) colors.primary else colors.outlineVariant, RoundedCornerShape(8.dp))
-                            .clickable { onChange(style.copy(paper = p)) },
+                            .selectable(selected = selected, role = Role.RadioButton) { onChange(style.copy(paper = p)) }
+                            .semantics { contentDescription = "${p.name} paper" },
                     ) { drawPaper(p, paperColor, colors.outline.copy(alpha = 0.5f), 7f, density, topUnits = 0f) }
                     Text(p.name, style = MaterialTheme.typography.labelSmall, color = if (selected) colors.primary else colors.onSurfaceVariant)
                 }
@@ -70,8 +76,8 @@ fun PageStyleControls(style: PageStyle, onChange: (PageStyle) -> Unit) {
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
                     .background(if (selected) colors.primary.copy(alpha = 0.12f) else Color.Transparent)
-                    .clickable { onChange(style.copy(font = f.name)) }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .selectable(selected = selected, role = Role.RadioButton) { onChange(style.copy(font = f.name)) }
+                    .heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(f.label, fontFamily = noteFontFamily(f), fontSize = 16.sp, color = if (selected) colors.primary else colors.onSurface, modifier = Modifier.weight(1f))

@@ -151,17 +151,33 @@ class GitHubSync(
      * Pulls (and with [Mode.Push] also commits and pushes) the paths accepted by [scope].
      * [base] is the file state after the last sync; the returned base covers all paths.
      */
-    fun run(root: File, base: Map<String, String>, mode: Mode, message: String, scope: (String) -> Boolean = { true }): SyncResult {
+    fun run(
+        root: File,
+        base: Map<String, String>,
+        mode: Mode,
+        message: String,
+        scope: (String) -> Boolean = { true },
+        /** Receives the new base once remote changes are on disk, so that a push failing later cannot turn them into conflicts. */
+        onPulled: (Map<String, String>) -> Unit = {},
+    ): SyncResult {
+        val progress = Progress(base, onPulled)
         repeat(3) {
-            try { return attempt(root, base, mode, message, scope) } catch (_: RefMoved) { /* Someone pushed meanwhile: merge again. */ }
+            try { return attempt(root, progress, mode, message, scope) } catch (_: RefMoved) { /* Someone pushed meanwhile: merge again. */ }
         }
         throw SyncException("The branch kept changing during push. Try again.")
+    }
+
+    /** What earlier attempts of the same run already brought down. */
+    private class Progress(var base: Map<String, String>, val onPulled: (Map<String, String>) -> Unit) {
+        var pulled = 0
+        val conflicts = LinkedHashSet<String>()
     }
 
     /** Pull then push everything. */
     fun sync(root: File, base: Map<String, String>): SyncResult = run(root, base, Mode.Push, "Update notes from Kalpane")
 
-    private fun attempt(root: File, base: Map<String, String>, mode: Mode, message: String, scope: (String) -> Boolean): SyncResult {
+    private fun attempt(root: File, progress: Progress, mode: Mode, message: String, scope: (String) -> Boolean): SyncResult {
+        val base = progress.base
         val head = head()
         val (tree, remote) = remoteTree(head)
         val full = SyncPlanner.plan(SyncPlanner.scan(root), remote, base)
@@ -172,11 +188,13 @@ class GitHubSync(
         fun file(path: String) = File(root, path)
 
         // Bring remote changes down first; the local folder is the working copy.
+        // Conflicting versions are fetched before anything is written, so a lost connection leaves no half-made copies.
+        val conflicting = plan.conflicts.associateWith { blob(remote.getValue(it)) }
         plan.download.forEach { writeAtomic(file(it), blob(remote.getValue(it))) }
         plan.deleteLocal.forEach { file(it).delete() }
         val upload = plan.upload.toMutableSet()
-        for (path in plan.conflicts) {
-            val theirs = blob(remote.getValue(path))
+        val copies = LinkedHashSet<String>()
+        for ((path, theirs) in conflicting) {
             when {
                 path.endsWith("/notebook.json") -> writeAtomic(file(path), mergeOrder(file(path).readBytes(), theirs))
                 path.contains("/assets/") -> Unit
@@ -184,25 +202,31 @@ class GitHubSync(
                     val copy = SyncPlanner.conflictPath(path) { file(it).exists() || it in remote }
                     writeAtomic(file(copy), theirs)
                     upload += copy
+                    copies += copy
                 }
             }
             upload += path
         }
         pruneEmptyDirs(root)
         val local = SyncPlanner.scan(root)
-        val pulled = plan.download.size + plan.deleteLocal.size
+        progress.pulled += plan.download.size + plan.deleteLocal.size
+        progress.conflicts += copies.map { it.removeSuffix(".md").removeSuffix(".canvas.json") }
+        val pulled = progress.pulled
+        val conflicts = progress.conflicts.size
 
         fun newBase(state: Map<String, String>): Map<String, String> {
             val out = base.filterKeys { !scope(it) }.toMutableMap()
             state.filterKeys(scope).forEach { (k, v) -> out[k] = v }
             return out
         }
+        progress.base = newBase(remote)
+        progress.onPulled(progress.base)
         if (mode == Mode.Pull) {
             // Paths still differing locally stay as changes to push later.
-            return SyncResult(head, newBase(remote), pulled, 0, plan.conflicts.size)
+            return SyncResult(head, progress.base, pulled, 0, conflicts)
         }
         if (upload.isEmpty() && plan.deleteRemote.isEmpty()) {
-            return SyncResult(head, newBase(remote), pulled, 0, plan.conflicts.size)
+            return SyncResult(head, progress.base, pulled, 0, conflicts)
         }
         val entries = buildJsonArray {
             for (path in upload.sorted()) {
@@ -225,7 +249,9 @@ class GitHubSync(
         }, allow = setOf(409, 422))
         if (code == 409 || code == 422) throw RefMoved()
         val pushedState = remote.filterKeys { !scope(it) } + local.filterKeys(scope)
-        return SyncResult(commit, newBase(pushedState), pulled, upload.size + plan.deleteRemote.size, plan.conflicts.size)
+        // Conflict copies were pushed even when a page's scope does not name them.
+        val pushed = newBase(pushedState) + local.filterKeys { it in copies }
+        return SyncResult(commit, pushed, pulled, upload.size + plan.deleteRemote.size, conflicts)
     }
 
     /**
@@ -235,8 +261,16 @@ class GitHubSync(
     fun checkout(root: File): Map<String, String> {
         val (_, remote) = remoteTree(head())
         val local = SyncPlanner.scan(root)
-        local.keys.filter { it !in remote }.forEach { File(root, it).delete() }
-        remote.forEach { (path, sha) -> if (local[path] != sha) writeAtomic(File(root, path), blob(sha)) }
+        val changed = remote.filter { (path, sha) -> local[path] != sha }
+        // Download everything first: losing the connection halfway must leave the current branch intact.
+        val staging = File(root, ".checkout").apply { deleteRecursively() }
+        try {
+            changed.values.toSet().forEach { sha -> writeAtomic(File(staging, sha), blob(sha)) }
+            local.keys.filter { it !in remote }.forEach { File(root, it).delete() }
+            changed.forEach { (path, sha) -> writeAtomic(File(root, path), File(staging, sha).readBytes()) }
+        } finally {
+            staging.deleteRecursively()
+        }
         pruneEmptyDirs(root)
         return remote
     }
@@ -320,10 +354,15 @@ class GitHubSync(
         fun pages(bytes: ByteArray) = runCatching {
             json.parseToJsonElement(bytes.decodeToString()).jsonObject["pages"]?.jsonArray?.map { it.jsonPrimitive.content }
         }.getOrNull().orEmpty()
+        fun pinned(bytes: ByteArray) = runCatching {
+            json.parseToJsonElement(bytes.decodeToString()).jsonObject["pinned"]?.jsonPrimitive?.boolean
+        }.getOrNull() == true
         val a = pages(ours); val b = pages(theirs)
         val merged = a + b.filter { it !in a }
-        return buildJsonObject { put("pages", JsonArray(merged.map { JsonPrimitive(it) })) }
-            .toString().toByteArray()
+        return buildJsonObject {
+            put("pages", JsonArray(merged.map { JsonPrimitive(it) }))
+            if (pinned(ours) || pinned(theirs)) put("pinned", true)
+        }.toString().toByteArray()
     }
 
     private fun pruneEmptyDirs(root: File) {

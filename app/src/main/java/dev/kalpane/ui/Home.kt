@@ -66,6 +66,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
@@ -160,7 +164,16 @@ fun HomeScreen(
             when {
                 query.isNotBlank() && hits != null -> SearchResults(hits, onOpenPage)
                 list == null -> Unit
-                list.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                list.isEmpty() -> Column(
+                    Modifier.fillMaxSize().padding(horizontal = 32.dp),
+                    verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text("No notebooks yet", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "A notebook holds pages you can type and draw on.",
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp, bottom = 20.dp),
+                    )
                     ExtendedFloatingActionButton(
                         onClick = { dialog = "new" },
                         containerColor = MaterialTheme.colorScheme.primary,
@@ -184,7 +197,7 @@ fun HomeScreen(
                                     items(tags.toList(), key = { it.first }) { (tag, count) ->
                                         Row(
                                             Modifier.clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
-                                                .clickable { query = tag; vm.search(tag) }.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                .clickable { query = tag; vm.search(tag) }.heightIn(min = 40.dp).padding(horizontal = 10.dp, vertical = 6.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             OctIcon(R.drawable.oct_tag, null, Modifier.size(14.dp), MaterialTheme.colorScheme.primary)
@@ -292,7 +305,7 @@ private fun NotebookCard(
             Row(
                 Modifier.fillMaxWidth().aspectRatio(0.78f).clip(RoundedCornerShape(14.dp))
                     .background(colors.surfaceContainer)
-                    .combinedClickable(onClick = onOpen, onLongClick = { menu = true }),
+                    .combinedClickable(onClick = onOpen, onLongClickLabel = "Notebook actions", onLongClick = { menu = true }),
             ) {
                 Box(Modifier.width(10.dp).fillMaxHeight().background(colors.primary))
                 Box(Modifier.fillMaxSize().padding(16.dp)) {
@@ -321,12 +334,15 @@ private fun NotebookCard(
                 DropdownMenuItem(text = { Text("Delete") }, onClick = { menu = false; onDelete() })
             }
         }
-        Text(
-            "${book.pages} ${if (book.pages == 1) "page" else "pages"}  ·  ${formatDate(book.modified)}",
-            style = MaterialTheme.typography.labelMedium,
-            color = colors.onSurfaceVariant,
-            modifier = Modifier.padding(top = 8.dp, start = 2.dp),
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "${book.pages} ${if (book.pages == 1) "page" else "pages"}  ·  ${formatDate(book.modified)}",
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.onSurfaceVariant,
+                modifier = Modifier.weight(1f).padding(start = 2.dp),
+            )
+            ActionsButton("Actions for ${book.name}") { menu = true }
+        }
     }
 }
 
@@ -360,7 +376,7 @@ private fun SectionTitle(text: String) {
 private fun SearchField(query: String, onChange: (String) -> Unit, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     Row(
-        modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(12.dp)).background(colors.surfaceContainer)
+        modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).background(colors.surfaceContainer)
             .padding(start = 14.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -372,7 +388,7 @@ private fun SearchField(query: String, onChange: (String) -> Unit, modifier: Mod
                 value = query, onValueChange = onChange, singleLine = true,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
                 cursorBrush = SolidColor(colors.primary),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Search pages" },
             )
         }
         if (query.isNotEmpty()) IconButton(onClick = { onChange("") }) {

@@ -19,6 +19,9 @@ enum class Tool { Pen, Highlighter, Eraser, Select, Shape }
 /** Ink colours; null follows the theme (dark ink on light paper, light ink on dark). */
 val PenColors: List<Int?> = listOf(null, 0xFFE0730C.toInt(), 0xFFD93025.toInt(), 0xFF1A73E8.toInt(), 0xFF188038.toInt(), 0xFF8E24AA.toInt())
 val HighlighterColors: List<Int> = listOf(0xFFFFD54F.toInt(), 0xFF81C784.toInt(), 0xFFF48FB1.toInt(), 0xFF64B5F6.toInt())
+/** Spoken by screen readers, in the order of the lists above. */
+val PenColorNames = listOf("Ink, follows the theme", "Orange", "Red", "Blue", "Green", "Purple")
+val HighlighterColorNames = listOf("Yellow", "Green", "Pink", "Blue")
 const val MIN_PEN = 0.5f
 const val MAX_PEN = 12f
 const val MIN_HIGHLIGHTER = 6f

@@ -119,4 +119,113 @@ class NoteStoreTest {
         assertEquals(mapOf("#todo" to 2, "#idea" to 1), s.tags())
         assertEquals(1, s.search("#idea").size)
     }
+
+    @Test fun longKannadaNamesStillLeaveRoomForEveryFile() {
+        val s = store()
+        val ref = s.renamePage(PageRef(s.createNotebook("A"), "Page 1"), "ಕಲ್ಪನೆ".repeat(30))
+        assertTrue("${ref.name} (conflict 99).canvas.damaged-1700000000000.json".toByteArray().size <= 255)
+        // Saving a drawing writes a temp file whose name is longer still.
+        s.write(ref, PageData("x", CanvasDoc(items = listOf(Stroke(points = listOf(0f, 0f, 1f))))))
+        assertEquals(1, s.read(ref).canvas.items.size)
+        assertFalse(safeName("a".repeat(79) + "😀").last().isHighSurrogate())
+    }
+
+    @Test fun damagedDrawingIsReportedAndSurvivesTheNextSave() {
+        val s = store()
+        val ref = PageRef(s.createNotebook("A"), "Page 1")
+        s.canvasFile(ref).writeText("{ broken")
+        s.pages("A") // listing the notebook must not hide the problem from the editor
+        val kept = s.open(ref).damaged!!
+        s.write(ref, PageData("new", CanvasDoc()))
+        assertEquals("{ broken", s.canvasFile(ref).resolveSibling(kept).readText())
+    }
+
+    @Test fun keptCopyCanBeRestoredBesideTheReplacement() {
+        val s = store()
+        val trash = Trash(tmp.newFolder("trash"))
+        val ref = PageRef(s.createNotebook("A"), "Page 1")
+        s.write(ref, PageData("mine", CanvasDoc()))
+        trash.keepCopy(s, ref)
+        s.write(ref, PageData("older", CanvasDoc()))
+        val name = trash.restore(s, trash.list().single().id)
+        assertEquals("mine", s.read(PageRef("A", name)).text)
+        assertEquals("older", s.read(ref).text)
+    }
+
+    @Test fun restoredPageGetsItsImagesBackFromATrashedNotebook() {
+        val s = store()
+        val trash = Trash(tmp.newFolder("trash"))
+        val ref = PageRef(s.createNotebook("A"), "Page 1")
+        s.createPage("A")
+        val asset = s.importAsset("A", byteArrayOf(1, 2, 3), "png")
+        s.write(ref, PageData("", CanvasDoc(items = listOf(Picture(asset = asset, x = 0f, y = 0f, w = 1f, h = 1f)))))
+        val page = trash.trashPage(s, ref)
+        trash.trashNotebook(s, "A")
+        trash.restore(s, page.id)
+        assertTrue(s.assetFile("A", asset).exists())
+    }
+
+    @Test fun templateImagesAreCopiedWithThePage() {
+        val s = store()
+        s.createNotebook("A"); s.createNotebook("B")
+        val asset = s.importAsset("A", byteArrayOf(1, 2, 3), "png")
+        s.copyAssets("A", "B", PageData("", CanvasDoc(items = listOf(Picture(asset = asset, x = 0f, y = 0f, w = 1f, h = 1f)))))
+        assertTrue(s.assetFile("B", asset).exists())
+    }
+}
+
+/** A pull can change a page's files while it is open in the editor. */
+class OpenPagesTest {
+    @get:Rule val tmp = TemporaryFolder()
+    private fun page(text: String) = PageData(text, CanvasDoc())
+
+    private fun setUp(): Triple<NoteStore, OpenPages, PageRef> {
+        val s = NoteStore(tmp.newFolder("notes"))
+        val ref = PageRef(s.createNotebook("A"), "Page 1")
+        s.write(ref, page("start"))
+        return Triple(s, OpenPages(s).also { it.open(ref) }, ref)
+    }
+
+    @Test fun savesNormally() {
+        val (s, open, ref) = setUp()
+        assertEquals(SaveResult.Saved, open.save(ref, page("one")))
+        assertEquals(SaveResult.Saved, open.save(ref, page("two")))
+        assertEquals("two", s.read(ref).text)
+    }
+
+    @Test fun pulledVersionReplacesAnUneditedPage() {
+        val (s, open, ref) = setUp()
+        s.textFile(ref).writeText("from GitHub")
+        assertEquals("from GitHub", (open.save(ref, page("start")) as SaveResult.Reload).data.text)
+        assertEquals("from GitHub", s.read(ref).text)
+        assertEquals(SaveResult.Saved, open.save(ref, page("from GitHub"))) // the editor has caught up
+        assertEquals(SaveResult.Saved, open.save(ref, page("next")))
+        assertEquals("next", s.read(ref).text)
+    }
+
+    @Test fun editsAndPulledVersionAreBothKept() {
+        val (s, open, ref) = setUp()
+        s.textFile(ref).writeText("from GitHub")
+        val copy = (open.save(ref, page("mine")) as SaveResult.Conflict).copy
+        assertEquals("mine", s.read(ref).text)
+        assertEquals("from GitHub", s.read(copy).text)
+        assertEquals(listOf("Page 1", "Page 1 (conflict)"), s.pageNames("A"))
+    }
+
+    @Test fun deletedPageStaysDeletedUnlessEdited() {
+        val (s, open, ref) = setUp()
+        s.deletePage(ref)
+        assertEquals(SaveResult.Gone, open.save(ref, page("start")))
+        assertFalse(s.textFile(ref).exists())
+        assertEquals(SaveResult.Saved, open.save(ref, page("still writing")))
+        assertEquals("still writing", s.read(ref).text)
+    }
+
+    @Test fun lateSaveAfterRenameDoesNotBringTheOldPageBack() {
+        val (s, open, ref) = setUp()
+        s.renamePage(ref, "Ideas")
+        open.forget(ref)
+        assertEquals(SaveResult.Ignored, open.save(ref, page("late")))
+        assertEquals(listOf("Ideas"), s.pageNames("A"))
+    }
 }

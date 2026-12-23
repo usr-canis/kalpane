@@ -126,8 +126,9 @@ fun StaticPage(vm: AppViewModel, notebook: String, data: PageData, modifier: Mod
 fun DiffDialog(vm: AppViewModel, ref: PageRef, current: PageData? = null, onDismiss: () -> Unit) {
     var base by remember { mutableStateOf<PageData?>(null) }
     var now by remember { mutableStateOf(current) }
+    var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(ref) {
-        base = vm.baseVersion(ref)
+        vm.baseVersion(ref).onSuccess { base = it }.onFailure { error = it.message ?: "Could not load the last pushed version." }
         if (now == null) now = vm.load(ref)
     }
     val colors = MaterialTheme.colorScheme
@@ -138,7 +139,10 @@ fun DiffDialog(vm: AppViewModel, ref: PageRef, current: PageData? = null, onDism
         text = {
             val b = base
             val c = now
-            if (b == null || c == null) {
+            val failed = error
+            if (failed != null) {
+                Text(failed, style = MaterialTheme.typography.bodyMedium, color = colors.error)
+            } else if (b == null || c == null) {
                 Box(Modifier.fillMaxWidth().height(80.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             } else {
             val lines = remember(b, c) { Diff.lines(b.text, c.text) }
@@ -148,7 +152,7 @@ fun DiffDialog(vm: AppViewModel, ref: PageRef, current: PageData? = null, onDism
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("${ref.notebook}/${ref.name}.md", style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace,
                         color = colors.onSurfaceVariant, modifier = Modifier.weight(1f))
-                    Text("+$added", color = Color(0xFF2E7D32), style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace)
+                    Text("+$added", color = statusColor('A'), style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace)
                     Spacer(Modifier.width(6.dp))
                     Text("−$removed", color = colors.error, style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace)
                 }
@@ -195,7 +199,7 @@ private fun DiffRow(line: dev.kalpane.data.DiffLine) {
     Row(Modifier.background(bg).padding(horizontal = 8.dp, vertical = 1.dp)) {
         Text(
             if (line.kind == '@') "" else (line.oldNo?.toString() ?: "").padStart(4) + " " + (line.newNo?.toString() ?: "").padStart(4),
-            fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = colors.outline,
+            fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = colors.onSurfaceVariant,
         )
         Text(
             (if (line.kind == '@') "" else " ${line.kind} ") + line.text,
@@ -210,7 +214,11 @@ fun VersionDialog(vm: AppViewModel, ref: PageRef, commit: GitHubSync.Commit, onR
     val context = LocalContext.current
     var data by remember { mutableStateOf<PageData?>(null) }
     var loaded by remember { mutableStateOf(false) }
-    LaunchedEffect(commit.sha) { data = vm.versionAt(ref, commit.sha); loaded = true }
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(commit.sha) {
+        vm.versionAt(ref, commit.sha).onSuccess { data = it }.onFailure { error = it.message ?: "Could not load this version." }
+        loaded = true
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = { OctIcon(R.drawable.oct_versions, null) },
@@ -223,6 +231,7 @@ fun VersionDialog(vm: AppViewModel, ref: PageRef, commit: GitHubSync.Commit, onR
                 val d = data
                 when {
                     !loaded -> Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    error != null -> Text(error.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
                     d == null -> Text("This page did not exist in that commit.", style = MaterialTheme.typography.bodyMedium)
                     else -> Box(
                         Modifier.heightIn(max = 440.dp).border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp))

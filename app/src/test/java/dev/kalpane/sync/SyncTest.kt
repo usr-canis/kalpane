@@ -61,6 +61,9 @@ class GitHubSyncTest {
     private var tree = mapOf<String, String>()
     private var newTreeEntries = listOf<String>()
     private var refUpdates = 0
+    /** Answers the next ref updates with "someone else pushed first". */
+    private var rejectUpdates = 0
+    private var failBlobs = false
 
     @After fun stop() = server.shutdown()
 
@@ -84,7 +87,7 @@ class GitHubSyncTest {
                             (tree.entries.map { (p, s) -> """{"path":"$p","type":"blob","sha":"$s"}""" } +
                                 """{"path":"README.md","type":"blob","sha":"r"}""").joinToString(",") + "]}"
                     )
-                    path.startsWith("git/blobs/") && request.method == "GET" -> {
+                    path.startsWith("git/blobs/") && request.method == "GET" -> if (failBlobs) MockResponse().setResponseCode(502) else {
                         val sha = path.removePrefix("git/blobs/")
                         ok("""{"content":"${Base64.getMimeEncoder().encodeToString(blobs.getValue(sha)).replace("\r\n", "\\n")}","encoding":"base64"}""")
                     }
@@ -103,6 +106,7 @@ class GitHubSyncTest {
                     path == "git/refs/heads/main" -> {
                         assertTrue(request.body.readUtf8().contains("\"force\":false"))
                         refUpdates++
+                        if (rejectUpdates > 0) { rejectUpdates--; return MockResponse().setResponseCode(422).setBody("{}") }
                         ok("""{"object":{"sha":"c2"}}""")
                     }
                     else -> MockResponse().setResponseCode(404)
@@ -174,5 +178,56 @@ class GitHubSyncTest {
         assertEquals(0, refUpdates)
         // The local-only page is still a change to push.
         assertFalse("B/Page 1.md" in result.base)
+    }
+
+    private fun client() = GitHubSync("o/r", "main", "t", server.url("/").toString())
+
+    @Test fun retryAfterAnotherPushMakesOneConflictCopy() {
+        put("Work/Page 1.md", "theirs")
+        rejectUpdates = 1
+        start()
+        val root = tmp.newFolder("notes")
+        root.resolve("Work").mkdirs()
+        root.resolve("Work/Page 1.md").writeText("ours")
+        val result = client().sync(root, emptyMap())
+        assertEquals(2, refUpdates)
+        assertEquals(1, result.conflicts)
+        assertEquals(listOf("Page 1 (conflict).md", "Page 1.md"), root.resolve("Work").list()!!.sorted())
+    }
+
+    @Test fun failedPushStillRecordsWhatWasPulled() {
+        put("Work/Page 1.md", "remote")
+        rejectUpdates = 99
+        start()
+        val root = tmp.newFolder("notes")
+        root.resolve("Home").mkdirs()
+        root.resolve("Home/Page 1.md").writeText("local")
+        var recorded = emptyMap<String, String>()
+        val error = runCatching { client().run(root, emptyMap(), GitHubSync.Mode.Push, "m", onPulled = { recorded = it }) }.exceptionOrNull()
+        assertTrue(error is SyncException)
+        assertEquals(tree, recorded)
+    }
+
+    @Test fun mergedPageOrderKeepsThePinAndIsNotAConflict() {
+        put("Work/notebook.json", """{"pages":["B"]}""")
+        start()
+        val root = tmp.newFolder("notes")
+        root.resolve("Work").mkdirs()
+        root.resolve("Work/notebook.json").writeText("""{"pages":["A"],"pinned":true}""")
+        val result = client().sync(root, emptyMap())
+        assertEquals("""{"pages":["A","B"],"pinned":true}""", root.resolve("Work/notebook.json").readText())
+        assertEquals(0, result.conflicts)
+    }
+
+    @Test fun failedBranchSwitchLeavesThePagesAlone() {
+        put("Other/Page 1.md", "other branch")
+        failBlobs = true
+        start()
+        val root = tmp.newFolder("notes")
+        root.resolve("Work").mkdirs()
+        root.resolve("Work/Page 1.md").writeText("mine")
+        assertTrue(runCatching { client().checkout(root) }.exceptionOrNull() is SyncException)
+        assertEquals(setOf("Work/Page 1.md"), SyncPlanner.scan(root).keys)
+        assertFalse(root.resolve(".checkout").exists())
     }
 }

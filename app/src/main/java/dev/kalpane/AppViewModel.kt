@@ -12,6 +12,8 @@ import dev.kalpane.data.NotebookInfo
 import dev.kalpane.data.PageData
 import dev.kalpane.data.PageInfo
 import dev.kalpane.data.PageRef
+import dev.kalpane.data.OpenPages
+import dev.kalpane.data.SaveResult
 import dev.kalpane.data.SearchHit
 import dev.kalpane.data.Template
 import dev.kalpane.data.Templates
@@ -21,6 +23,7 @@ import dev.kalpane.data.writeAtomic
 import dev.kalpane.sync.GitHubSync
 import dev.kalpane.sync.SyncException
 import dev.kalpane.sync.SyncPlanner
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,11 +37,10 @@ enum class ThemeMode { System, Light, Dark }
 
 data class PagesState(val notebook: String, val pages: List<PageInfo>)
 
-/** Sync connection and progress. [repo] is null when not connected. */
+/** Sync connection. [repo] is null when not connected. */
 data class SyncStatus(
     val repo: String? = null,
     val branch: String = "main",
-    val running: Boolean = false,
     val lastSync: Long? = null,
     /** Token expiry date (yyyy-MM-dd) as reported by GitHub, if any. */
     val expiry: String? = null,
@@ -117,7 +119,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun crashLog(): String? = KalpaneApplication.crashFile(getApplication()).takeIf { it.exists() }?.readText()
     fun clearCrashLog() { KalpaneApplication.crashFile(getApplication()).delete() }
 
-    private suspend fun <T> disk(block: () -> T): T = withContext(Dispatchers.IO) { lock.withLock { block() } }
+    private val open = OpenPages(store)
+
+    /** Queues for the lock on the calling (main) thread, so operations run in the order they were asked for. */
+    private suspend fun <T> disk(block: () -> T): T = lock.withLock { withContext(Dispatchers.IO) { block() } }
 
     private fun io(block: () -> Unit) = viewModelScope.launch {
         try { disk(block) } catch (e: Exception) { _message.value = e.message ?: "Something went wrong." }
@@ -166,7 +171,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val ref = runCatching {
             disk {
                 store.createPage(notebook).also { ref ->
-                    if (template != null) store.write(ref, Templates.instantiate(template))
+                    if (template != null) {
+                        val data = Templates.instantiate(template)
+                        if (!template.builtIn) store.copyAssets(Templates.NOTEBOOK, notebook, data)
+                        store.write(ref, data)
+                    }
                     reloadPages(notebook)
                 }
             }
@@ -187,6 +196,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (store.notebooks().none { it.name == Templates.NOTEBOOK }) store.createNotebook(Templates.NOTEBOOK, withPage = false)
         val created = store.createPage(Templates.NOTEBOOK)
         val named = store.renamePage(created, ref.name)
+        store.copyAssets(ref.notebook, Templates.NOTEBOOK, data)
         store.write(named, data)
         reloadNotebooks()
         if (_sync.value.repo != null) _changes.value = computeChanges()
@@ -197,6 +207,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val new = runCatching {
             disk {
                 store.renamePage(ref, name).also { new ->
+                    if (new != ref) open.forget(ref)
                     val links = if (new != ref) store.relinkPage(ref, new) else 0
                     if (links > 0) _message.value = "Updated links on $links ${if (links == 1) "page" else "pages"}"
                     reloadPages(ref.notebook)
@@ -210,6 +221,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deletePage(ref: PageRef) = io {
         services.trash.trashPage(store, ref)
+        open.forget(ref)
         reloadPages(ref.notebook); reloadTrash()
         if (_sync.value.repo != null) _changes.value = computeChanges()
         _message.value = "Page moved to trash"
@@ -300,7 +312,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Marks a page as open so background backup waits. */
-    fun setEditing(on: Boolean) { services.editing = on }
+    fun setEditing(on: Boolean) = services.setEditing(on)
 
     // ---- Automatic backup ----
 
@@ -316,11 +328,38 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     suspend fun load(ref: PageRef): PageData = disk { store.read(ref) }
 
+    /** Loads a page for editing; pass the edits to [save]. */
+    suspend fun openPage(ref: PageRef): PageData = disk { open.open(ref) }
+
     suspend fun pageRefs(notebook: String): List<PageRef> = disk { store.pageNames(notebook).map { PageRef(notebook, it) } }
 
-    fun save(ref: PageRef, data: PageData) = io {
+    /**
+     * Saves an open page. It continues even if the screen or the app is closed meanwhile.
+     * [onResult] tells the editor when a pull changed the page underneath it.
+     */
+    fun save(ref: PageRef, data: PageData, onResult: (SaveResult) -> Unit = {}) {
+        services.saves.launch {
+            try {
+                val result = disk {
+                    open.save(ref, data).also { if (_sync.value.repo != null) _changes.value = computeChanges() }
+                }
+                if (result is SaveResult.Conflict) {
+                    _message.value = "This page also changed on GitHub. That version is kept as “${result.copy.name}”."
+                }
+                onResult(result)
+            } catch (e: Exception) {
+                _message.value = "Could not save “${ref.name}”: ${e.message ?: "unknown error"}"
+            }
+        }
+    }
+
+    /** Replaces a page that is not open with an older version. What it replaces goes to trash. */
+    fun restoreVersion(ref: PageRef, data: PageData) = io {
+        services.trash.keepCopy(store, ref)
         store.write(ref, data)
+        reloadPages(ref.notebook); reloadTrash()
         if (_sync.value.repo != null) _changes.value = computeChanges()
+        _message.value = "Restored. The version it replaced is in Trash."
     }
 
     /** Copies a picked image into the notebook's assets. */
@@ -397,6 +436,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val changes: StateFlow<Map<String, Char>> = _changes.asStateFlow()
 
     private val _busy = MutableStateFlow<String?>(null)
+    /** Counts finished Git operations, so an open page can check whether its files changed. */
+    private val _gitRuns = MutableStateFlow(0)
+    val gitRuns: StateFlow<Int> = _gitRuns.asStateFlow()
+
     /** Label of the Git operation in progress, if any. */
     val busy: StateFlow<String?> = _busy.asStateFlow()
 
@@ -440,9 +483,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         is Scope.Book -> { p -> p.startsWith("${scope.name}/") }
         is Scope.Page -> {
             val nb = scope.ref.notebook
-            val assets = store.read(scope.ref).canvas.items.filterIsInstance<dev.kalpane.data.Picture>().map { "$nb/assets/${it.asset}" }.toSet()
             val own = setOf("$nb/${scope.ref.name}.md", "$nb/${scope.ref.name}.canvas.json", "$nb/notebook.json")
-            ({ p -> p in own || p in assets })
+            // All of the notebook's images: a pulled drawing may use ones this device has not seen.
+            ({ p -> p in own || p.startsWith("$nb/assets/") })
         }
     }
 
@@ -483,6 +526,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _message.value = e.message ?: "$label failed. Local changes are kept."
             } finally {
                 _busy.value = null
+                _gitRuns.value++
             }
         }
     }
@@ -507,17 +551,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun syncNow() = push(Scope.All, defaultMessage(Scope.All))
 
-    /** Restores a page to its last synced version. */
+    /** Restores a page to its last synced version. The current version goes to trash. */
     fun discard(ref: PageRef, onDone: () -> Unit) = viewModelScope.launch {
         try {
             disk {
-                for (path in listOf("${ref.notebook}/${ref.name}.md", "${ref.notebook}/${ref.name}.canvas.json")) {
-                    val file = File(store.root, path)
-                    val bytes = services.baseBytes(path)
-                    if (bytes == null) file.delete() else writeAtomic(file, bytes)
+                // Fetch both files before touching either, so being offline changes nothing.
+                val base = listOf("${ref.notebook}/${ref.name}.md", "${ref.notebook}/${ref.name}.canvas.json")
+                    .associateWith { services.baseBytes(it) }
+                if (base.values.all { it == null }) {
+                    services.trash.trashPage(store, ref)
+                } else {
+                    services.trash.keepCopy(store, ref)
+                    base.forEach { (path, bytes) ->
+                        val file = File(store.root, path)
+                        if (bytes == null) file.delete() else writeAtomic(file, bytes)
+                    }
                 }
+                open.forget(ref)
                 _changes.value = computeChanges()
-                reloadPages(ref.notebook)
+                reloadPages(ref.notebook); reloadTrash()
+                _message.value = "Changes discarded. Your version is in Trash."
             }
             onDone()
         } catch (e: Exception) {
@@ -526,35 +579,39 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** The page as of the last pull or push, for the diff view. */
-    suspend fun baseVersion(ref: PageRef): PageData = disk {
+    suspend fun baseVersion(ref: PageRef): Result<PageData> = lock.withLock { remote {
         val text = services.baseBytes("${ref.notebook}/${ref.name}.md")?.decodeToString() ?: ""
         val canvas = services.baseBytes("${ref.notebook}/${ref.name}.canvas.json")?.let {
             runCatching { dev.kalpane.data.canvasJson.decodeFromString(dev.kalpane.data.CanvasDoc.serializer(), it.decodeToString()) }.getOrNull()
         } ?: dev.kalpane.data.CanvasDoc()
         PageData(text, canvas)
-    }
+    } }
 
     /** The page as of [commit], or null if it did not exist then. */
-    suspend fun versionAt(ref: PageRef, commit: String): PageData? = try {
-        withContext(Dispatchers.IO) {
-            val c = client()
-            val text = c.fileAt("${ref.notebook}/${ref.name}.md", commit)
-            val canvas = c.fileAt("${ref.notebook}/${ref.name}.canvas.json", commit)
-            if (text == null && canvas == null) null
-            else PageData(
-                text?.decodeToString() ?: "",
-                canvas?.let { runCatching { dev.kalpane.data.canvasJson.decodeFromString(dev.kalpane.data.CanvasDoc.serializer(), it.decodeToString()) }.getOrNull() }
-                    ?: dev.kalpane.data.CanvasDoc(),
-            )
-        }
-    } catch (e: Exception) {
-        _message.value = e.message; null
+    suspend fun versionAt(ref: PageRef, commit: String): Result<PageData?> = remote {
+        val c = client()
+        val text = c.fileAt("${ref.notebook}/${ref.name}.md", commit)
+        val canvas = c.fileAt("${ref.notebook}/${ref.name}.canvas.json", commit)
+        if (text == null && canvas == null) null
+        else PageData(
+            text?.decodeToString() ?: "",
+            // Restoring a version without its drawing would erase the current one, so say so instead.
+            canvas?.let {
+                runCatching { dev.kalpane.data.canvasJson.decodeFromString(dev.kalpane.data.CanvasDoc.serializer(), it.decodeToString()) }
+                    .getOrElse { throw SyncException("The drawing in this version could not be read.") }
+            } ?: dev.kalpane.data.CanvasDoc(),
+        )
     }
 
-    suspend fun branches(): List<String> = try {
-        withContext(Dispatchers.IO) { client().branches() }
+    suspend fun branches(): Result<List<String>> = remote { client().branches() }
+
+    /** A read from GitHub whose failure is shown by the dialog that asked for it. */
+    private suspend fun <T> remote(block: () -> T): Result<T> = try {
+        Result.success(withContext(Dispatchers.IO) { block() })
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: Exception) {
-        _message.value = e.message; emptyList()
+        Result.failure(e)
     }
 
     /** Switches branch. With local changes this is refused, as in `git checkout`. */
@@ -585,17 +642,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         "Created and switched to ${name.trim()}."
     }
 
-    suspend fun history(scope: Scope): List<GitHubSync.Commit> = try {
-        withContext(Dispatchers.IO) {
-            val paths = when (scope) {
-                Scope.All -> listOf("")
-                is Scope.Book -> listOf(scope.name)
-                is Scope.Page -> listOf("${scope.ref.notebook}/${scope.ref.name}.md", "${scope.ref.notebook}/${scope.ref.name}.canvas.json")
-            }
-            client().history(paths)
+    suspend fun history(scope: Scope): Result<List<GitHubSync.Commit>> = remote {
+        val paths = when (scope) {
+            Scope.All -> listOf("")
+            is Scope.Book -> listOf(scope.name)
+            is Scope.Page -> listOf("${scope.ref.notebook}/${scope.ref.name}.md", "${scope.ref.notebook}/${scope.ref.name}.canvas.json")
         }
-    } catch (e: Exception) {
-        _message.value = e.message; emptyList()
+        client().history(paths)
     }
 
     /** Days until the token expires, if GitHub reported a date. */

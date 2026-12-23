@@ -27,7 +27,7 @@ data class NotebookInfo(val name: String, val pages: Int, val modified: Long, va
 
 data class PageInfo(val ref: PageRef, val preview: String, val items: List<Item>, val modified: Long)
 
-/** [damaged] names a drawing file that could not be read and was set aside. */
+/** [damaged] names a drawing file that could not be read. */
 data class PageData(val text: String, val canvas: CanvasDoc, val damaged: String? = null)
 
 /** A search match: [snippet] is plain text with the match at [start] for [length] characters. */
@@ -131,10 +131,47 @@ class NoteStore(val root: File) {
         if (!file.exists()) return PageData(text, CanvasDoc())
         val parsed = runCatching { canvasJson.decodeFromString(CanvasDoc.serializer(), file.readText()) }
         if (parsed.isSuccess) return PageData(text, parsed.getOrThrow())
-        // Never let the next save overwrite a drawing we failed to read: keep it beside the page.
+        return PageData(text, CanvasDoc(), damaged = file.name)
+    }
+
+    /**
+     * Reads a page that is about to be edited. A drawing that cannot be read is set aside beside the
+     * page first, so that the next save never overwrites it.
+     */
+    fun open(ref: PageRef): PageData {
+        val data = read(ref)
+        if (data.damaged == null) return data
+        val file = canvasFile(ref)
         val kept = File(file.parentFile, "${ref.name}.canvas.damaged-${System.currentTimeMillis()}.json")
-        file.renameTo(kept)
-        return PageData(text, CanvasDoc(), damaged = kept.name)
+        check(file.renameTo(kept)) { "This page's drawing could not be read or set aside." }
+        return data.copy(damaged = kept.name)
+    }
+
+    /** Identifies the page's files as they are on disk now; null when the page does not exist. */
+    fun stamp(ref: PageRef): String? {
+        if (!pageExists(ref.notebook, ref.name)) return null
+        return listOf(textFile(ref), canvasFile(ref)).joinToString("/") { f -> if (f.exists()) hash(f.readBytes()) else "-" }
+    }
+
+    /** Copies the page as it is on disk to "<name> (conflict)", placed after it. */
+    fun keepConflictCopy(ref: PageRef): PageRef {
+        val names = pageNames(ref.notebook).toMutableList()
+        val copy = PageRef(ref.notebook, uniqueName("${ref.name} (conflict)") { pageExists(ref.notebook, it) })
+        if (textFile(ref).exists()) textFile(ref).copyTo(textFile(copy))
+        if (canvasFile(ref).exists()) canvasFile(ref).copyTo(canvasFile(copy))
+        names.add(names.indexOf(ref.name) + 1, copy.name)
+        saveOrder(ref.notebook, names)
+        return copy
+    }
+
+    /** Images live in their notebook, so a page's drawing copied to another one needs them there too. */
+    fun copyAssets(from: String, to: String, data: PageData) {
+        if (from == to) return
+        for (asset in data.canvas.items.filterIsInstance<Picture>().map { it.asset }.toSet()) {
+            val source = assetFile(from, asset)
+            val target = assetFile(to, asset)
+            if (source.exists() && !target.exists()) writeAtomic(target, source.readBytes())
+        }
     }
 
     fun write(ref: PageRef, data: PageData) {
