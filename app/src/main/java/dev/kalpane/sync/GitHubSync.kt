@@ -156,9 +156,9 @@ class GitHubSync(
         base: Map<String, String>,
         mode: Mode,
         message: String,
-        scope: (String) -> Boolean = { true },
         /** Receives the new base once remote changes are on disk, so that a push failing later cannot turn them into conflicts. */
         onPulled: (Map<String, String>) -> Unit = {},
+        scope: (String) -> Boolean = { true },
     ): SyncResult {
         val progress = Progress(base, onPulled)
         repeat(3) {

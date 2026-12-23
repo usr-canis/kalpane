@@ -208,6 +208,7 @@ private fun PageEditor(
                 // Typed on while the save was running: save again, which then keeps both versions.
                 is SaveResult.Reload -> if (!showing) Unit else if (s.data() == sent) {
                     s.restoreFrom(result.data)
+                    save() // now: typing on must count as an edit of this version, not as a conflict with it
                     vm.notify("Updated to the version from GitHub.")
                 } else save()
                 SaveResult.Gone -> if (showing) {

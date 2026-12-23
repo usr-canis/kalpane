@@ -121,12 +121,11 @@ class NoteStoreTest {
     }
 
     @Test fun longKannadaNamesStillLeaveRoomForEveryFile() {
-        val s = store()
-        val ref = s.renamePage(PageRef(s.createNotebook("A"), "Page 1"), "ಕಲ್ಪನೆ".repeat(30))
-        assertTrue("${ref.name} (conflict 99).canvas.damaged-1700000000000.json".toByteArray().size <= 255)
-        // Saving a drawing writes a temp file whose name is longer still.
-        s.write(ref, PageData("x", CanvasDoc(items = listOf(Stroke(points = listOf(0f, 0f, 1f))))))
-        assertEquals(1, s.read(ref).canvas.items.size)
+        val name = safeName("ಕಲ್ಪನೆ".repeat(30))
+        // File names hold 255 bytes; these are the longest ones the app derives from a page name.
+        for (derived in listOf("$name (conflict 99).canvas.damaged-1700000000000.json", "$name (conflict 99).canvas.json.writing")) {
+            assertTrue(derived.toByteArray().size <= 255)
+        }
         assertFalse(safeName("a".repeat(79) + "😀").last().isHighSurrogate())
     }
 

@@ -94,7 +94,7 @@ class Services private constructor(context: Context) {
     fun runGit(mode: GitHubSync.Mode, message: String, scope: (String) -> Boolean): SyncResult {
         val repo = repo ?: throw SyncException("Add a remote in Settings.")
         val c = client()
-        val result = c.run(store.root, readBase(repo, branch), mode, message, scope, onPulled = { writeBase(repo, branch, it) })
+        val result = c.run(store.root, readBase(repo, branch), mode, message, onPulled = { writeBase(repo, branch, it) }, scope = scope)
         writeBase(repo, branch, result.base)
         storeObjects(result.base, c)
         val edit = prefs.edit().putLong("lastSync", System.currentTimeMillis())
